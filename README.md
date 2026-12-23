@@ -14,7 +14,10 @@
 2. **GKI 安全配置片段**：[`configs/droidspaces-gki.fragment`](configs/droidspaces-gki.fragment)
    - 启用 `CONFIG_SYSVIPC`、`CONFIG_POSIX_MQUEUE`、`CONFIG_IPC_NS`、`CONFIG_PID_NS`、`CONFIG_USER_NS`、`CONFIG_DEVTMPFS`、`CONFIG_NETFILTER_XT_MATCH_ADDRTYPE`、`CONFIG_IP6_NF_NAT`、`CONFIG_IP6_NF_TARGET_MASQUERADE`、`CONFIG_MACVLAN`、`CONFIG_TMPFS_POSIX_ACL`、`CONFIG_TMPFS_XATTR` 以及 UFW / Fail2ban 所需 netfilter 选项。
    - 按官方 GKI 规范**刻意保持 `CONFIG_CFS_BANDWIDTH` 与 `CONFIG_CGROUP_PIDS` 关闭**，防止破坏 kABI 导致无限重启。
-3. **编译后自动校验**：[`scripts/verify-droidspaces-config.sh`](scripts/verify-droidspaces-config.sh) 在编译产出 `.config` 后逐项校验所有选项生效且未误开破坏 kABI 的选项。
+3. **One UI 7 PCIe / Wi-Fi 兼容补丁**：[`patches/002.of-address-match-qcom-pci-msm.patch`](patches/002.of-address-match-qcom-pci-msm.patch)
+   - Linux 5.15.178+/5.15.189 的 `drivers/of/address.c` 引入 `default-flags` 匹配后，One UI 7 原厂设备树中 `/soc/qcom,pcie@1c00000`（`compatible = "qcom,pci-msm"`）缺少 `device_type = "pci"` 会误落入 `default-flags`，导致 PCIe 主桥内存窗口丢失、WCN7850 Wi-Fi 驱动（`cnss_pci`）无法分配 BAR 0。
+   - 在 `of_bus_pci_match()` 中补充匹配 `of_device_is_compatible(np, "qcom,pci-msm")`（零 kABI 影响），同时兼容 One UI 7 与 One UI 8 设备树。
+4. **编译后自动校验**：[`scripts/verify-droidspaces-config.sh`](scripts/verify-droidspaces-config.sh) 在编译产出 `.config` 后逐项校验所有选项生效且未误开破坏 kABI 的选项。
 
 ## 刷入与回退提示
 

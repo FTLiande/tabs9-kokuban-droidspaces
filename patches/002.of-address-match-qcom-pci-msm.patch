@@ -1,0 +1,25 @@
+From: FTLiande <FTLiande@users.noreply.github.com>
+Subject: [PATCH] of/address: match qcom,pci-msm in of_bus_pci_match for One UI 7 DTB
+
+On One UI 7 SM8550 DTB (e.g. Tab S9 X910XXS5CYG1), /soc/qcom,pcie@1c00000
+has compatible = "qcom,pci-msm" and #address-cells = <3> without
+device_type = "pci". After default-flags was added to of_busses[],
+of_match_bus() matches default-flags instead of pci, returning raw DT
+cell 0 (0x01000000/0x02000000) as resource flags and breaking PCIe BAR
+assignment for WCN7850 Wi-Fi (cnss_pci).
+
+Match qcom,pci-msm in of_bus_pci_match() so both One UI 7 and One UI 8
+DTBs decode PCI host bridge ranges properly with zero kABI impact.
+---
+--- a/drivers/of/address.c
++++ b/drivers/of/address.c
+@@ -184,7 +184,8 @@
+ 	 */
+ 	return of_node_is_type(np, "pci") || of_node_is_type(np, "pciex") ||
+ 		of_node_is_type(np, "vci") || of_node_is_type(np, "ht") ||
+-		of_node_is_pcie(np);
++		of_node_is_pcie(np) ||
++		of_device_is_compatible(np, "qcom,pci-msm");
+ }
+ 
+ static void of_bus_pci_count_cells(struct device_node *np,
