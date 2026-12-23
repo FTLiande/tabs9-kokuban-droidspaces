@@ -1,0 +1,315 @@
+name: Build Tab S9 Kokuban Droidspaces Kernel
+
+on:
+  schedule:
+    # Daily at 03:00 UTC (11:00 CST)
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_branch:
+        description: 'Upstream kernel branch (bakasu or main/LKM)'
+        required: true
+        type: choice
+        options:
+          - bakasu
+          - main
+        default: 'bakasu'
+      force_build:
+        description: 'Force build even if upstream commit has already been built'
+        required: false
+        type: boolean
+        default: true
+      apply_hybridmount:
+        description: 'Integrate Hybrid Mount VFS'
+        required: false
+        type: boolean
+        default: true
+      localversion_suffix:
+        description: 'Localversion suffix appended after upstream variant'
+        required: false
+        type: string
+        default: 'DS'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tabs9-kokuban-droidspaces-${{ inputs.upstream_branch || 'bakasu' }}
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      upstream_branch: ${{ steps.check.outputs.upstream_branch }}
+      upstream_sha: ${{ steps.check.outputs.upstream_sha }}
+      upstream_short_sha: ${{ steps.check.outputs.upstream_short_sha }}
+      upstream_commit_msg: ${{ steps.check.outputs.upstream_commit_msg }}
+      apply_hybridmount: ${{ steps.check.outputs.apply_hybridmount }}
+      localversion_suffix: ${{ steps.check.outputs.localversion_suffix }}
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Check upstream Tab S9 kernel commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_BRANCH: ${{ inputs.upstream_branch }}
+          INPUT_FORCE: ${{ inputs.force_build }}
+          INPUT_HYBRIDMOUNT: ${{ inputs.apply_hybridmount }}
+          INPUT_SUFFIX: ${{ inputs.localversion_suffix }}
+        run: |
+          set -euo pipefail
+          branch="${INPUT_BRANCH:-bakasu}"
+          force="${INPUT_FORCE:-false}"
+          hybrid="${INPUT_HYBRIDMOUNT:-true}"
+          suffix="${INPUT_SUFFIX:-DS}"
+
+          upstream_repo="YuzakiKokuban/android_kernel_samsung_sm8550_TabS9"
+          resp="$(gh api "repos/${upstream_repo}/commits/${branch}")"
+          upstream_sha="$(printf '%s' "$resp" | jq -r '.sha')"
+          upstream_short="${upstream_sha:0:12}"
+          upstream_msg="$(printf '%s' "$resp" | jq -r '.commit.message | split("\n")[0]')"
+
+          last_sha="$(jq -r '.last_built_sha // ""' upstream_state.json)"
+          last_branch="$(jq -r '.upstream_branch // "bakasu"' upstream_state.json)"
+
+          echo "Upstream (${upstream_repo}@${branch}): ${upstream_sha}"
+          echo "Last built (${last_branch}): ${last_sha:-<none>}"
+
+          should_build="false"
+          if [ "$force" = "true" ] || [ "$upstream_sha" != "$last_sha" ] || [ "$branch" != "$last_branch" ]; then
+            should_build="true"
+          fi
+
+          {
+            echo "should_build=${should_build}"
+            echo "upstream_branch=${branch}"
+            echo "upstream_sha=${upstream_sha}"
+            echo "upstream_short_sha=${upstream_short}"
+            echo "upstream_commit_msg=${upstream_msg}"
+            echo "apply_hybridmount=${hybrid}"
+            echo "localversion_suffix=${suffix}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    # Match Kokuban CI host environment (Ubuntu 24.04 avoids libbpf host-tool build errors)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout Kokuban Kernel CI Center
+        uses: actions/checkout@v4
+        with:
+          repository: YuzakiKokuban/Kokuban_Kernel_CI_Center
+          ref: main
+          path: ci_center
+
+      - name: Checkout upstream Tab S9 kernel source
+        uses: actions/checkout@v4
+        with:
+          repository: YuzakiKokuban/android_kernel_samsung_sm8550_TabS9
+          ref: ${{ needs.check-upstream.outputs.upstream_sha }}
+          path: ci_center/kernel_source
+          submodules: recursive
+
+      - name: Fetch or build kokuban_ci_core
+        working-directory: ci_center
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: YuzakiKokuban/Kokuban_Kernel_CI_Center
+          CI_CORE_ATTEMPTS: "5"
+          CI_CORE_DELAY: "5"
+        run: |
+          set -euo pipefail
+          if ! bash scripts/fetch-ci-core.sh ./kokuban_ci_core; then
+            echo "::warning::Prebuilt kokuban_ci_core unavailable; building from source"
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.92.0
+            export PATH="$HOME/.cargo/bin:$PATH"
+            cargo build --release --locked --manifest-path ci_core_rs/Cargo.toml
+            cp ci_core_rs/target/release/kokuban_ci_core ./kokuban_ci_core
+          fi
+          chmod +x ./kokuban_ci_core
+
+      - name: Setup sccache
+        uses: hendrikmuhs/ccache-action@v1.2.25
+        with:
+          variant: sccache
+          key: tabs9-ds-${{ needs.check-upstream.outputs.upstream_branch }}-${{ github.run_id }}
+          restore-keys: |
+            tabs9-ds-${{ needs.check-upstream.outputs.upstream_branch }}-
+            tabs9-ds-
+          max-size: 5G
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3 patch build-essential git libncurses5-dev bc bison flex \
+            libssl-dev p7zip-full pigz lz4 cpio curl libelf-dev dwarves jq \
+            lld pahole libdw-dev binutils-aarch64-linux-gnu \
+            binutils-arm-linux-gnueabi gcc-arm-linux-gnueabi
+          mkdir -p "$HOME/.local/bin"
+          for name in arm-linux-gnueabi-ld arm-linux-gnueabi-ld.bfd; do
+            if ! command -v "$name" &>/dev/null; then
+              ln -sf "$(command -v ld.lld)" "$HOME/.local/bin/$name"
+            fi
+          done
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Apply Droidspaces GKI 5.15 kABI patch & config fragment
+        run: |
+          set -euo pipefail
+          patch -d ci_center/kernel_source -p1 --forward --batch --fuzz=3 \
+            < builder/patches/001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch
+          cp builder/configs/droidspaces-gki.fragment ci_center/kernel_source/droidspaces-gki.fragment
+          echo "=== Verified patched sched.h lines ==="
+          grep -n -C 3 "ANDROID_KABI_USE(6" ci_center/kernel_source/include/linux/sched.h
+
+      - name: Build Tab S9 kernel with Droidspaces support
+        id: compile
+        working-directory: ci_center
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_DIR: build_artifacts
+          UPSTREAM_BRANCH: ${{ needs.check-upstream.outputs.upstream_branch }}
+          APPLY_HYBRIDMOUNT: ${{ needs.check-upstream.outputs.apply_hybridmount }}
+          SUFFIX: ${{ needs.check-upstream.outputs.localversion_suffix }}
+        run: |
+          set -euo pipefail
+          ./kokuban_ci_core parse --project tabs9_sm8550
+
+          base_lv="$(jq -r '.tabs9_sm8550.localversion_base' configs/projects.json)"
+          if [ "$UPSTREAM_BRANCH" = "bakasu" ]; then
+            variant_tag="BakaSU"
+          else
+            variant_tag="LKM"
+          fi
+          custom_lv="${base_lv}-${variant_tag}-${SUFFIX}"
+          echo "Using custom localversion: ${custom_lv}"
+
+          ./kokuban_ci_core build \
+            --project tabs9_sm8550 \
+            --branch "$UPSTREAM_BRANCH" \
+            --do-release false \
+            --custom-localversion="$custom_lv" \
+            --apply-susfs false \
+            --apply-bbg false \
+            --apply-hybridmount "$APPLY_HYBRIDMOUNT" \
+            --kconfig-fragment=droidspaces-gki.fragment
+
+          kver="$(make -s -C kernel_source kernelversion)"
+          {
+            echo "kernel_version=${kver}"
+            echo "custom_localversion=${custom_lv}"
+            echo "variant_tag=${variant_tag}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify Droidspaces GKI 5.15 kernel config
+        run: |
+          bash builder/scripts/verify-droidspaces-config.sh ci_center/kernel_source/out/.config
+
+      - name: Package release artifacts
+        id: pack
+        env:
+          KVER: ${{ steps.compile.outputs.kernel_version }}
+          CUSTOM_LV: ${{ steps.compile.outputs.custom_localversion }}
+          VARIANT_TAG: ${{ steps.compile.outputs.variant_tag }}
+          SHORT_SHA: ${{ needs.check-upstream.outputs.upstream_short_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p release_out
+          date_tag="$(date -u +%Y%m%d-%H%M)"
+          clean_lv="${CUSTOM_LV#-}"
+
+          src_zip="$(ls -1 ci_center/TabS9_kernel-*.zip | head -n 1)"
+          if [[ -z "$src_zip" || ! -f "$src_zip" ]]; then
+            echo "::error::AnyKernel3 zip not found in ci_center/"
+            ls -la ci_center/
+            exit 1
+          fi
+
+          out_zip="TabS9_kernel-${KVER}-${clean_lv}-${date_tag}.zip"
+          cp "$src_zip" "release_out/${out_zip}"
+          cp ci_center/kernel_source/out/arch/arm64/boot/Image "release_out/Image"
+          cp ci_center/kernel_source/out/.config "release_out/defconfig-final.config"
+
+          (cd release_out && sha256sum "${out_zip}" Image defconfig-final.config > SHA256SUMS.txt)
+          cat release_out/SHA256SUMS.txt
+
+          tag="tabs9-${VARIANT_TAG,,}-ds-${date_tag}-${SHORT_SHA:0:7}"
+          {
+            echo "release_tag=${tag}"
+            echo "zip_name=${out_zip}"
+            echo "date_tag=${date_tag}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.release_tag }}
+          path: release_out/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pack.outputs.release_tag }}
+          ZIP_NAME: ${{ steps.pack.outputs.zip_name }}
+          KVER: ${{ steps.compile.outputs.kernel_version }}
+          CUSTOM_LV: ${{ steps.compile.outputs.custom_localversion }}
+          BRANCH: ${{ needs.check-upstream.outputs.upstream_branch }}
+          SHA: ${{ needs.check-upstream.outputs.upstream_sha }}
+          MSG: ${{ needs.check-upstream.outputs.upstream_commit_msg }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Galaxy Tab S9 (SM8550) Kokuban + Droidspaces Kernel"
+            echo ""
+            echo "- **Kernel Release:** \`${KVER}${CUSTOM_LV}\`"
+            echo "- **Upstream Repo:** \`YuzakiKokuban/android_kernel_samsung_sm8550_TabS9\` (\`${BRANCH}\`)"
+            echo "- **Upstream Commit:** \`${SHA}\` (${MSG})"
+            echo "- **Droidspaces Patch:** \`001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch\` + GKI 5.15 ABI-safe defconfig (verified)"
+            echo ""
+            echo "#### Artifacts"
+            echo "- \`${ZIP_NAME}\` — AnyKernel3 flashable zip"
+            echo "- \`Image\` — Raw ARM64 kernel image"
+            echo "- \`defconfig-final.config\` — Final compiled \`.config\`"
+            echo "- \`SHA256SUMS.txt\` — Checksums"
+          } > release_notes.md
+
+          gh release create "$TAG" \
+            "release_out/${ZIP_NAME}" \
+            "release_out/Image" \
+            "release_out/defconfig-final.config" \
+            "release_out/SHA256SUMS.txt" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Tab S9 Kernel ${KVER}${CUSTOM_LV} (${BRANCH})" \
+            --notes-file release_notes.md
+
+      - name: Record built upstream commit
+        if: needs.check-upstream.outputs.upstream_branch == 'bakasu'
+        working-directory: builder
+        env:
+          SHA: ${{ needs.check-upstream.outputs.upstream_sha }}
+          BRANCH: ${{ needs.check-upstream.outputs.upstream_branch }}
+        run: |
+          set -euo pipefail
+          jq --arg sha "$SHA" --arg br "$BRANCH" \
+            '.upstream_branch = $br | .last_built_sha = $sha' \
+            upstream_state.json > upstream_state.json.tmp
+          mv upstream_state.json.tmp upstream_state.json
+          if ! git diff --quiet upstream_state.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add upstream_state.json
+            git commit -m "[skip ci] chore: record built upstream bakasu commit ${SHA:0:12}"
+            git push origin HEAD:main
+          fi
