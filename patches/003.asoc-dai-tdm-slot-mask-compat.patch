@@ -1,0 +1,37 @@
+From: FTLiande <FTLiande@users.noreply.github.com>
+Subject: [PATCH] ASoC: soc-dai: ignore xlate_tdm_slot_mask error for One UI 7 cs35l45 compat
+
+On Samsung Tab S9 Ultra (One UI 7 X910XXS5CYG1 vendor_dlkm), machine_dlkm
+calls snd_soc_dai_set_tdm_slot() on cs35l45 (18-0030..0033) with a slot
+count where snd_soc_xlate_tdm_slot_mask() returns -EINVAL (-22). Prior to
+5.15.189, snd_soc_dai_set_tdm_slot() ignored that return value and still
+invoked ops->set_tdm_slot(). Checking it aborts TDM-LPAIF-RX-PRIMARY
+hw_params with -22 and mutes all 4 speakers.
+
+Restore 5.15.153/5.15.178 behavior with zero kABI impact.
+---
+--- a/sound/soc/soc-dai.c
++++ b/sound/soc/soc-dai.c
+@@ -271,11 +271,10 @@
+ 
+ 	if (dai->driver->ops &&
+ 	    dai->driver->ops->xlate_tdm_slot_mask)
+-		ret = dai->driver->ops->xlate_tdm_slot_mask(slots, &tx_mask, &rx_mask);
++		dai->driver->ops->xlate_tdm_slot_mask(slots,
++						      &tx_mask, &rx_mask);
+ 	else
+-		ret = snd_soc_xlate_tdm_slot_mask(slots, &tx_mask, &rx_mask);
+-	if (ret)
+-		goto err;
++		snd_soc_xlate_tdm_slot_mask(slots, &tx_mask, &rx_mask);
+ 
+ 	dai->tx_mask = tx_mask;
+ 	dai->rx_mask = rx_mask;
+@@ -284,7 +283,6 @@
+ 	    dai->driver->ops->set_tdm_slot)
+ 		ret = dai->driver->ops->set_tdm_slot(dai, tx_mask, rx_mask,
+ 						      slots, slot_width);
+-err:
+ 	return soc_dai_ret(dai, ret);
+ }
+ EXPORT_SYMBOL_GPL(snd_soc_dai_set_tdm_slot);

@@ -172,11 +172,15 @@ jobs:
             < builder/patches/001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch
           patch -d ci_center/kernel_source -p1 --forward --batch --fuzz=3 \
             < builder/patches/002.of-address-match-qcom-pci-msm.patch
+          patch -d ci_center/kernel_source -p1 --forward --batch --fuzz=3 \
+            < builder/patches/003.asoc-dai-tdm-slot-mask-compat.patch
           cp builder/configs/droidspaces-gki.fragment ci_center/kernel_source/droidspaces-gki.fragment
           echo "=== Verified patched sched.h lines ==="
           grep -n -C 3 "ANDROID_KABI_USE(6" ci_center/kernel_source/include/linux/sched.h
           echo "=== Verified patched drivers/of/address.c lines ==="
           grep -n -C 3 "qcom,pci-msm" ci_center/kernel_source/drivers/of/address.c
+          echo "=== Verified patched sound/soc/soc-dai.c lines ==="
+          grep -n -C 4 "snd_soc_xlate_tdm_slot_mask" ci_center/kernel_source/sound/soc/soc-dai.c
 
       - name: Build Tab S9 kernel with Droidspaces support
         id: compile
@@ -281,7 +285,8 @@ jobs:
             echo "- **Upstream Repo:** \`YuzakiKokuban/android_kernel_samsung_sm8550_TabS9\` (\`${BRANCH}\`)"
             echo "- **Upstream Commit:** \`${SHA}\` (${MSG})"
             echo "- **Droidspaces Patch:** \`001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch\` + GKI 5.15 ABI-safe defconfig (verified)"
-            echo "- **Compatibility Patch:** \`002.of-address-match-qcom-pci-msm.patch\` (fixes One UI 7 DTB \`qcom,pcie@1c00000\` missing \`device_type = \"pci\"\` so WCN7850 Wi-Fi PCIe BAR assignment works on both One UI 7 and One UI 8)"
+            echo "- **Compatibility Patch 1:** \`002.of-address-match-qcom-pci-msm.patch\` (fixes One UI 7 DTB \`qcom,pcie@1c00000\` missing \`device_type = \"pci\"\` so WCN7850 Wi-Fi PCIe BAR assignment works on both One UI 7 and One UI 8)"
+            echo "- **Compatibility Patch 2:** \`003.asoc-dai-tdm-slot-mask-compat.patch\` (fixes \`cs35l45\` quad-speaker \`snd_soc_dai_set_tdm_slot: -22\` regression in 5.15.189 with One UI 7 \`machine_dlkm.ko\`)"
             echo ""
             echo "#### Artifacts"
             echo "- \`${ZIP_NAME}\` — AnyKernel3 flashable zip"

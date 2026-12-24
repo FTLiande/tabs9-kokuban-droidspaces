@@ -17,7 +17,10 @@
 3. **One UI 7 PCIe / Wi-Fi 兼容补丁**：[`patches/002.of-address-match-qcom-pci-msm.patch`](patches/002.of-address-match-qcom-pci-msm.patch)
    - Linux 5.15.178+/5.15.189 的 `drivers/of/address.c` 引入 `default-flags` 匹配后，One UI 7 原厂设备树中 `/soc/qcom,pcie@1c00000`（`compatible = "qcom,pci-msm"`）缺少 `device_type = "pci"` 会误落入 `default-flags`，导致 PCIe 主桥内存窗口丢失、WCN7850 Wi-Fi 驱动（`cnss_pci`）无法分配 BAR 0。
    - 在 `of_bus_pci_match()` 中补充匹配 `of_device_is_compatible(np, "qcom,pci-msm")`（零 kABI 影响），同时兼容 One UI 7 与 One UI 8 设备树。
-4. **编译后自动校验**：[`scripts/verify-droidspaces-config.sh`](scripts/verify-droidspaces-config.sh) 在编译产出 `.config` 后逐项校验所有选项生效且未误开破坏 kABI 的选项。
+4. **One UI 7 四扬声器（`cs35l45`）ASoC TDM 兼容补丁**：[`patches/003.asoc-dai-tdm-slot-mask-compat.patch`](patches/003.asoc-dai-tdm-slot-mask-compat.patch)
+   - Linux 5.15.189 在 `sound/soc/soc-dai.c` 的 `snd_soc_dai_set_tdm_slot()` 中开始检查 `snd_soc_xlate_tdm_slot_mask()` 返回值并在非零时直接返回 `-EINVAL (-22)`，导致 One UI 7 原厂 `machine_dlkm.ko` + `cs35l45` 四颗功放芯片全部初始化失败并静音。
+   - 恢复 5.15.153/5.15.178 行为（忽略 `xlate_tdm_slot_mask` 返回值并继续调用 `set_tdm_slot`），零 kABI 影响，彻底恢复平板四扬声器外放。
+5. **编译后自动校验**：[`scripts/verify-droidspaces-config.sh`](scripts/verify-droidspaces-config.sh) 在编译产出 `.config` 后逐项校验所有选项生效且未误开破坏 kABI 的选项。
 
 ## 刷入与回退提示
 
